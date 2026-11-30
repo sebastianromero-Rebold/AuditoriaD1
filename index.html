@@ -734,7 +734,11 @@ function openRec(id) {
   if (r.estado === 'Descartado') {
     act += `<div class="note mt">Hallazgo descartado en la hoja de seguimiento. No suma al ORI.</div>`;
   } else if (locked) {
-    act += `<div class="box" style="border-color:var(--s-ok)"><b style="color:var(--s-ok)">${r.validacion === 'Aprobado' ? '✓ Aprobado' : 'Cierre ratificado'}</b> por ${esc(r.validado_por)} · ${fDT(r.fecha_validacion)}${r.comentario_validacion ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(r.comentario_validacion)}</div>` : ''}</div>`;
+    const puedeReabrir = LIVE && USER.role === 'rebold';
+    act += `<div class="box" style="border-color:var(--s-ok)"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><b style="color:var(--s-ok)">${r.validacion === 'Aprobado' ? '✓ Aprobado' : 'Cierre ratificado'}</b>${puedeReabrir ? '<button class="btn ghost" id="raBtn" style="padding:4px 10px;font-size:12px">↺ Reabrir</button>' : ''}</div>
+      <div class="dim" style="font-size:11px">por ${esc(r.validado_por)} · ${fDT(r.fecha_validacion)}</div>${r.comentario_validacion ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(r.comentario_validacion)}</div>` : ''}
+      ${puedeReabrir ? `<div id="raBox" hidden><div class="field">¿Por qué se reabre? (obligatorio)<textarea id="raCom" placeholder="Ej.: Pangle volvió a gastar en AON_TikTok_CPA desde el 25/11; excluirlo de nuevo y enviar captura de ubicaciones."></textarea></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px"><span class="dim" style="font-size:11px">Vuelve a "En curso" como devuelto${r.validacion === 'Aprobado' ? ' y deja de sumar al ORI hasta una nueva aprobación' : ''}. Se notifica por Slack.</span><span style="display:flex;gap:8px"><button class="btn ghost" id="raCancel">Cancelar</button><button class="btn pri" id="raGo">Reabrir ajuste</button></span></div></div>` : ''}</div>`;
   }
   $('#drawer').innerHTML = `
     <button class="btn ghost x" onclick="closeRec()" aria-label="Cerrar">✕</button>
@@ -789,6 +793,17 @@ function openRec(id) {
   };
   editor('ed', r.comentario_validacion, 'editarComentario');
   if (nota) editor('no', nota.texto, 'editarNota');
+  const raBtn = $('#raBtn');
+  if (raBtn) {
+    raBtn.onclick = () => { $('#raBox').hidden = false; raBtn.hidden = true; $('#raCom').focus(); };
+    $('#raCancel').onclick = () => { $('#raBox').hidden = true; raBtn.hidden = false; };
+    $('#raGo').onclick = async () => {
+      const com = $('#raCom').value.trim();
+      if (!com) return toast('Falta el motivo', 'Explica por qué se reabre, para la trazabilidad.');
+      $('#raGo').disabled = true;
+      await act_('reabrir', { id, comentario: com }, 'Ajuste reabierto · vuelve a En curso como devuelto');
+    };
+  }
   const ctGo = $('#ctGo');
   if (ctGo) ctGo.onclick = async () => {
     const com = $('#ctCom').value.trim();

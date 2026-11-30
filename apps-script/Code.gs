@@ -21,7 +21,7 @@
  *   RESUMEN_DESTINATARIOS  correos del resumen semanal, separados por coma
  *   RESUMEN_RESPONDER_A    opcional, correo al que llegan las respuestas del resumen
  */
-var VERSION = '2.4.0';
+var VERSION = '2.5.0';
 var SHEET_ID = '1mUT5FFzteufgbQ1owWbaIWVq-5g4l5Sc79xcF_JAT80';
 var SH_ALERTAS = 'Alertas_QuickWins_Acciones';
 var SH_SEG = 'Seguimiento';
@@ -36,6 +36,17 @@ var ESTADOS_ZELVA = ['En curso', 'Realizado', 'Necesita apoyo', 'No se pudo real
 var TZ = 'America/Bogota';
 
 function ss_() { return SpreadsheetApp.openById(SHEET_ID); }
+
+/* IDs de seguimiento: S01…S99 y luego S100, S101… (sin recortar a dos dígitos). */
+function idNum_(id) { return parseInt(String(id || '').replace(/^S/i, ''), 10) || 0; }
+function fmtId_(n) { return 'S' + (n < 10 ? '0' + n : String(n)); }
+/** Número más alto usado en Alertas (columna L) y en Seguimiento (columna A). */
+function maxId_() {
+  var ss = ss_(), al = ss.getSheetByName(SH_ALERTAS), seg = ss.getSheetByName(SH_SEG), m = 0;
+  if (al.getLastRow() > 1) al.getRange(2, COL_ID, al.getLastRow() - 1, 1).getValues().forEach(function (v) { m = Math.max(m, idNum_(v[0])); });
+  if (seg.getLastRow() > 1) seg.getRange(2, 1, seg.getLastRow() - 1, 1).getValues().forEach(function (v) { m = Math.max(m, idNum_(v[0])); });
+  return m;
+}
 
 /* ---------------- Instalación ---------------- */
 function setup() {
@@ -76,14 +87,14 @@ function sync_() {
   var lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
     vals = al.getRange(2, 1, last - 1, COL_ID).getValues();
-    var max = vals.reduce(function (m, r) { return Math.max(m, parseInt(String(r[COL_ID - 1]).slice(1), 10) || 0); }, 0);
+    var max = vals.reduce(function (m, r) { return Math.max(m, idNum_(r[COL_ID - 1])); }, 0);
     var n = 0, ts = now_();
     // IDs que ya tienen fila en Seguimiento (p. ej. cargadas a mano con criterio, horizonte y delta).
     var enSeg = {};
     if (seg.getLastRow() > 1) seg.getRange(2, 1, seg.getLastRow() - 1, 1).getValues().forEach(function (v) { if (v[0]) enSeg[String(v[0]).trim()] = true; });
     vals.forEach(function (r, i) {
       if (!r[0] || r[COL_ID - 1]) return;
-      var id = 'S' + ('0' + (++max)).slice(-2);
+      var id = fmtId_(++max);
       al.getRange(i + 2, COL_ID).setValue(id);
       if (enSeg[id]) return; // ya registrada: solo se enlaza el ID, sin duplicar ni pisar lo cargado
       var seed = (typeof SEED_CLASIFICACION !== 'undefined' && SEED_CLASIFICACION[id]) || {};
@@ -137,6 +148,7 @@ function doPost(e) {
     else if (b.action === 'editarComentario') out = editarComentario_(who, b);
     else if (b.action === 'comentar') out = comentar_(who, b);
     else if (b.action === 'editarNota') out = editarNota_(who, b);
+    else if (b.action === 'reabrir') out = reabrir_(who, b);
     else throw new Error('Acción desconocida');
     return json_(Object.assign({ ok: true }, out));
   } catch (err) {
@@ -201,6 +213,25 @@ function cambiarEstado_(who, b) {
     (r.validacion === 'Pendiente validación' ? '\n:hourglass: Requiere validación de Rebold para mover el ORI.' : '') + link_(r.id);
   var sent = slack_(txt);
   return { rec: r, slack: { sent: sent, text: r.id + ': ' + antes + ' → ' + b.estado } };
+}
+/**
+ * Rebold reabre un ajuste ya aprobado (o un cierre ratificado) porque el problema volvió.
+ * Queda Devuelto y En curso: deja de sumar al ORI hasta que se vuelva a aprobar.
+ */
+function reabrir_(who, b) {
+  if (who.role !== 'rebold') throw new Error('Solo Rebold puede reabrir un ajuste.');
+  var com = String(b.comentario || '').trim();
+  if (!com) throw new Error('Explica por qué se reabre el ajuste.');
+  var f = findSeg_(b.id), r = f.rec;
+  if (r.validacion !== 'Aprobado' && r.validacion !== 'Cierre ratificado') throw new Error('Solo se reabren ajustes aprobados o con cierre ratificado.');
+  var antes = r.validacion, ts = now_();
+  r.validacion = 'Devuelto'; r.estado = 'En curso'; r.fecha_estado = ts;
+  r.validado_por = who.usuario; r.fecha_validacion = ts; r.comentario_validacion = com; r.horas_validacion = '';
+  writeSeg_(f.row, r);
+  syncEstadoAlerta_(r);
+  log_(who, 'Reabierto', r, antes, 'Devuelto', com);
+  slack_(':leftwards_arrow_with_hook: *' + r.id + ' reabierto* por Rebold (' + who.usuario + ')' + (antes === 'Aprobado' ? ': deja de sumar al ORI hasta una nueva aprobación.' : '.') + '\n> ' + corta_(com) + link_(r.id));
+  return { rec: r };
 }
 function validar_(who, b) {
   if (who.role !== 'rebold') throw new Error('Solo Rebold valida los ajustes.');
@@ -277,13 +308,9 @@ function alta_(who, x) {
   if (!x.titulo || !x.criterio || !x.fecha_limite) throw new Error('Faltan descripción, criterio o fecha límite.');
   var ss = ss_(), al = ss.getSheetByName(SH_ALERTAS), ts = now_();
   var ind = String(x.criterio).split('-')[0];
+  var id = fmtId_(maxId_() + 1); // se calcula antes de agregar la fila nueva
   al.appendRow([Utilities.formatDate(new Date(), TZ, 'yyyy-MM'), 'D1', ind, x.tipo || 'Alerta', x.prioridad || 'Media',
-    x.titulo, x.impacto || '', x.responsable || 'Zelva', ts, x.fecha_limite, 'Pendiente']);
-  var row = al.getLastRow();
-  var ids = al.getRange(2, COL_ID, row - 1, 1).getValues();
-  var max = ids.reduce(function (m, v) { return Math.max(m, parseInt(String(v[0]).slice(1), 10) || 0); }, 0);
-  var id = 'S' + ('0' + (max + 1)).slice(-2);
-  al.getRange(row, COL_ID).setValue(id);
+    x.titulo, x.impacto || '', x.responsable || 'Zelva', ts, x.fecha_limite, 'Pendiente', id]);
   var r = {
     id: id, criterio: x.criterio, horizonte: x.horizonte || horizonte_(x.tipo, x.fecha_limite),
     delta: Math.max(0, Math.min(5, Number(x.delta) || 0)), fecha_alta: ts, estado: 'Pendiente', comentario: '', fecha_estado: '',
@@ -507,11 +534,11 @@ function cargarAcuerdosUX() {
     var ya = {}; vals.forEach(function (v) { var m = String(v[5]).match(/^\[ACUERDO UX D1\] (UX\d\d)/); if (m) ya[m[1]] = true; });
     var segIds = seg.getLastRow() > 1 ? seg.getRange(2, 1, seg.getLastRow() - 1, 1).getValues().map(function (v) { return String(v[0]); }) : [];
     var max = vals.map(function (v) { return String(v[COL_ID - 1]); }).concat(segIds)
-      .reduce(function (m, id) { return Math.max(m, parseInt(id.slice(1), 10) || 0); }, 0);
+      .reduce(function (m, id) { return Math.max(m, idNum_(id)); }, 0);
     var ts = now_(), mes = Utilities.formatDate(new Date(), TZ, 'yyyy-MM'), n = 0;
     ACUERDOS_UX.forEach(function (a) {
       if (ya[a.k]) return;
-      var id = 'S' + ('0' + (++max)).slice(-2);
+      var id = fmtId_(++max);
       var desc = MARCA_UX + a.k + ' · ' + a.desc;
       al.appendRow([mes, 'D1', a.ind, a.tipo, a.prio, desc, a.imp, a.resp, ts, a.lim, 'Pendiente', id]);
       var rec = {

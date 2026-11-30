@@ -42,6 +42,7 @@ ORI           = promedio de AES, CES, UXCS y AIS (25% c/u)
 2. **Zelva** lo marca: *En curso*, *Realizado*, *Necesita apoyo* o *No se pudo realizar* (las tres últimas exigen el porqué).
 3. Cada cambio **notifica a Rebold por Slack** con el enlace directo al hallazgo.
 4. **Rebold** aprueba (mueve el ORI), devuelve a Zelva, ratifica un cierre no realizable o registra el apoyo.
+   Si un ajuste aprobado vuelve a fallar, Rebold usa **↺ Reabrir** en la ficha: queda *En curso / Devuelto* con el motivo, deja de sumar al ORI hasta una nueva aprobación, avisa por Slack y queda en `Log_Cambios` como *Reabierto*.
    Si el ajuste quedó *Devuelto* o con *Apoyo en gestión*, Rebold puede corregir su comentario con **✎ Editar**. El texto anterior queda en el historial del ajuste y en `Log_Cambios` como *Edición de comentario*.
    Para orientar un ajuste **en curso** (o pendiente), Rebold usa **Comentar a Zelva** en la ficha del ajuste. El comentario no cambia el estado ni el ORI, se ve destacado como *Comentario de Rebold* (con **✎ Editar**), marca el ajuste con 💬 en la lista y sale en el resumen del lunes. Se guarda en `Log_Cambios` como *Comentario de Rebold*; no se escribe a mano en el Sheet.
 5. La columna *Estado* de `Alertas_QuickWins_Acciones` se actualiza sola (Pendiente / En curso / Completado / Descartado), así `Resumen_ORI` sigue contando bien.
