@@ -21,18 +21,18 @@
  *   RESUMEN_DESTINATARIOS  correos del resumen semanal, separados por coma
  *   RESUMEN_RESPONDER_A    opcional, correo al que llegan las respuestas del resumen
  */
-var VERSION = '2.5.0';
+var VERSION = '2.6.0';
 var SHEET_ID = '1mUT5FFzteufgbQ1owWbaIWVq-5g4l5Sc79xcF_JAT80';
 var SH_ALERTAS = 'Alertas_QuickWins_Acciones';
 var SH_SEG = 'Seguimiento';
 var SH_LOG = 'Log_Cambios';
 var COL_ID = 12; // columna L de Alertas_QuickWins_Acciones
 var SEG_COLS = ['id', 'criterio', 'horizonte', 'delta', 'fecha_alta', 'estado', 'comentario', 'fecha_estado', 'fecha_realizado',
-  'validacion', 'validado_por', 'fecha_validacion', 'comentario_validacion', 'horas_resolucion', 'horas_validacion'];
+  'validacion', 'validado_por', 'fecha_validacion', 'comentario_validacion', 'horas_resolucion', 'horas_validacion', 'fecha_aplazada'];
 var LOG_COLS = ['ts', 'usuario', 'rol', 'accion', 'id', 'antes', 'despues', 'comentario', 'snapshot'];
 var INICIO_PLAN = '2026-10-05';
 var CORTOS = { AES: 'Activación', CES: 'Creatividad', UXCS: 'Experiencia', AIS: 'Audiencias' };
-var ESTADOS_ZELVA = ['En curso', 'Realizado', 'Necesita apoyo', 'No se pudo realizar'];
+var ESTADOS_ZELVA = ['En curso', 'Realizado', 'Necesita apoyo', 'No se pudo realizar', 'Aplazado'];
 var TZ = 'America/Bogota';
 
 function ss_() { return SpreadsheetApp.openById(SHEET_ID); }
@@ -142,6 +142,7 @@ function doPost(e) {
     who.usuario = String(b.usuario || who.role).slice(0, 80);
     if (!lock.tryLock(25000)) throw new Error('El sistema está ocupado, intenta de nuevo.');
     var out;
+    asegurarColumnasSeg_();
     if (b.action === 'estado') out = cambiarEstado_(who, b);
     else if (b.action === 'validar') out = validar_(who, b);
     else if (b.action === 'alta') out = alta_(who, b.rec || {});
@@ -149,6 +150,7 @@ function doPost(e) {
     else if (b.action === 'comentar') out = comentar_(who, b);
     else if (b.action === 'editarNota') out = editarNota_(who, b);
     else if (b.action === 'reabrir') out = reabrir_(who, b);
+    else if (b.action === 'aplazar') out = aplazar_(who, b);
     else throw new Error('Acción desconocida');
     return json_(Object.assign({ ok: true }, out));
   } catch (err) {
@@ -172,11 +174,11 @@ function auth_(code) {
 /** Diagnóstico: muestra qué propiedades existen y su largo, sin revelar los valores. */
 function revisarConfiguracion() {
   var p = PropertiesService.getScriptProperties().getProperties();
-  ['ZELVA_CODE', 'REBOLD_CODE', 'LECTURA_CODE', 'SLACK_BOT_TOKEN', 'SLACK_REBOLD_ID', 'SLACK_WEBHOOK_URL', 'DASHBOARD_URL', 'LOG_BACKUP_ID'].forEach(function (k) {
+  ['ZELVA_CODE', 'REBOLD_CODE', 'D1_CODE', 'LECTURA_CODE', 'SLACK_BOT_TOKEN', 'SLACK_REBOLD_ID', 'SLACK_WEBHOOK_URL', 'DASHBOARD_URL', 'LOG_BACKUP_ID', 'RESUMEN_DESTINATARIOS', 'RESUMEN_RESPONDER_A'].forEach(function (k) {
     var v = p[k];
     Logger.log(k + ': ' + (v ? 'OK (' + v.length + ' caracteres' + (v !== v.trim() ? ', TIENE ESPACIOS AL INICIO O FINAL' : '') + ')' : 'NO EXISTE'));
   });
-  Object.keys(p).filter(function (k) { return !/^(ZELVA_CODE|REBOLD_CODE|LECTURA_CODE|SLACK_BOT_TOKEN|SLACK_REBOLD_ID|SLACK_WEBHOOK_URL|DASHBOARD_URL|LOG_BACKUP_ID)$/.test(k); })
+  Object.keys(p).filter(function (k) { return !/^(ZELVA_CODE|REBOLD_CODE|D1_CODE|LECTURA_CODE|SLACK_BOT_TOKEN|SLACK_REBOLD_ID|SLACK_WEBHOOK_URL|DASHBOARD_URL|LOG_BACKUP_ID|RESUMEN_DESTINATARIOS|RESUMEN_RESPONDER_A)$/.test(k); })
     .forEach(function (k) { Logger.log('Propiedad con otro nombre (¿mal escrita?): "' + k + '"'); });
 }
 
@@ -195,21 +197,24 @@ function cambiarEstado_(who, b) {
   if (ESTADOS_ZELVA.indexOf(b.estado) < 0) throw new Error('Estado inválido');
   var com = String(b.comentario || '').trim();
   if (b.estado !== 'En curso' && !com) throw new Error('El comentario es obligatorio para este estado.');
+  var nuevaFecha = String(b.fecha || '').slice(0, 10);
+  if (b.estado === 'Aplazado') validarFecha_(nuevaFecha);
   var f = findSeg_(b.id), r = f.rec;
   if (r.estado === 'Descartado') throw new Error('Este hallazgo está descartado.');
   if (r.validacion === 'Aprobado' || r.validacion === 'Cierre ratificado') throw new Error('Este ajuste ya fue validado por Rebold.');
   var antes = r.estado, ts = now_();
   r.estado = b.estado; r.comentario = com; r.fecha_estado = ts;
   if (b.estado === 'Realizado') { r.fecha_realizado = ts; r.horas_resolucion = hrs_(r.fecha_alta, ts); }
+  r.fecha_aplazada = b.estado === 'Aplazado' ? nuevaFecha : '';
   r.validacion = b.estado === 'En curso' ? 'Sin enviar' : 'Pendiente validación';
   r.validado_por = ''; r.fecha_validacion = ''; r.comentario_validacion = ''; r.horas_validacion = '';
   writeSeg_(f.row, r);
   syncEstadoAlerta_(r);
-  log_(who, 'Cambio de estado', r, antes, b.estado, com);
+  log_(who, 'Cambio de estado', r, antes, b.estado, com + (b.estado === 'Aplazado' ? ' · Nueva fecha propuesta: ' + nuevaFecha : ''));
   var a = alerta_(r.id);
   var txt = '*D1 · Rebold Audit* — ' + who.usuario + ' (' + (who.role === 'd1' ? 'D1' : 'Zelva') + ') reportó un cambio\n' +
     '*' + r.id + '* · ' + a.tipo + ' · ' + a.indicador + (r.criterio ? ' · ' + r.criterio : '') + '\n' + corta_(a.descripcion) + '\n' +
-    'Estado: ' + antes + ' → *' + b.estado + '*' + (com ? '\n> ' + com : '') +
+    'Estado: ' + antes + ' → *' + b.estado + '*' + (b.estado === 'Aplazado' ? ' (nueva fecha propuesta: ' + nuevaFecha + ')' : '') + (com ? '\n> ' + com : '') +
     (r.validacion === 'Pendiente validación' ? '\n:hourglass: Requiere validación de Rebold para mover el ORI.' : '') + link_(r.id);
   var sent = slack_(txt);
   return { rec: r, slack: { sent: sent, text: r.id + ': ' + antes + ' → ' + b.estado } };
@@ -233,23 +238,59 @@ function reabrir_(who, b) {
   slack_(':leftwards_arrow_with_hook: *' + r.id + ' reabierto* por Rebold (' + who.usuario + ')' + (antes === 'Aprobado' ? ': deja de sumar al ORI hasta una nueva aprobación.' : '.') + '\n> ' + corta_(com) + link_(r.id));
   return { rec: r };
 }
+/** Rebold aplaza directamente un ajuste abierto (decisión estratégica o técnica), con motivo y nueva fecha. */
+function aplazar_(who, b) {
+  if (who.role !== 'rebold') throw new Error('Solo Rebold puede aplazar directamente.');
+  var com = String(b.comentario || '').trim();
+  if (!com) throw new Error('Explica el motivo del aplazamiento.');
+  var fecha = String(b.fecha || '').slice(0, 10); validarFecha_(fecha);
+  var f = findSeg_(b.id), r = f.rec;
+  if (r.estado === 'Descartado' || r.validacion === 'Aprobado' || r.validacion === 'Cierre ratificado') throw new Error('Este ajuste ya está cerrado.');
+  var antes = r.estado, ts = now_();
+  r.estado = 'Aplazado'; r.fecha_estado = ts; r.fecha_aplazada = fecha;
+  r.validacion = 'Aplazamiento aceptado'; r.validado_por = who.usuario; r.fecha_validacion = ts; r.comentario_validacion = com;
+  var limAntes = cambiarFechaLimite_(r.id, fecha);
+  writeSeg_(f.row, r);
+  syncEstadoAlerta_(r);
+  log_(who, 'Aplazado por Rebold', r, antes, 'Aplazado', com + ' · Fecha límite: ' + limAntes + ' → ' + fecha);
+  slack_(':double_vertical_bar: *' + r.id + ' aplazado* por Rebold (' + who.usuario + ') hasta el ' + fecha + '.\n> ' + corta_(com) + link_(r.id));
+  return { rec: r };
+}
+function validarFecha_(f) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f)) throw new Error('Indica la nueva fecha límite.');
+  if (f <= Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd')) throw new Error('La nueva fecha debe ser posterior a hoy.');
+}
+/** Cambia la fecha límite (columna J de Alertas) y devuelve la anterior. */
+function cambiarFechaLimite_(id, fecha) {
+  var al = ss_().getSheetByName(SH_ALERTAS), ids = al.getRange(2, COL_ID, al.getLastRow() - 1, 1).getValues();
+  for (var i = 0; i < ids.length; i++) if (String(ids[i][0]).trim() === id) {
+    var c = al.getRange(i + 2, 10), antes = dateOnly_(c.getValue());
+    c.setValue(fecha);
+    return antes;
+  }
+  throw new Error('No existe el hallazgo ' + id + ' en Alertas.');
+}
 function validar_(who, b) {
   if (who.role !== 'rebold') throw new Error('Solo Rebold valida los ajustes.');
-  var map = { aprobar: 'Aprobado', devolver: 'Devuelto', ratificar: 'Cierre ratificado', apoyo: 'Apoyo en gestión' };
+  var map = { aprobar: 'Aprobado', devolver: 'Devuelto', ratificar: 'Cierre ratificado', apoyo: 'Apoyo en gestión', aplazar: 'Aplazamiento aceptado' };
   var nueva = map[b.decision]; if (!nueva) throw new Error('Decisión inválida');
   var com = String(b.comentario || '').trim();
-  if (b.decision !== 'aprobar' && !com) throw new Error('El comentario es obligatorio.');
+  if (b.decision !== 'aprobar' && b.decision !== 'aplazar' && !com) throw new Error('El comentario es obligatorio.');
   var f = findSeg_(b.id), r = f.rec;
   if (r.validacion !== 'Pendiente validación') throw new Error('Este ajuste no está pendiente de validación.');
   if (b.decision === 'aprobar' && r.estado !== 'Realizado') throw new Error('Solo se aprueba lo que Zelva marcó como Realizado.');
   if (b.decision === 'ratificar' && r.estado !== 'No se pudo realizar') throw new Error('Solo se ratifica un cierre no realizable.');
+  if (b.decision === 'aplazar' && r.estado !== 'Aplazado') throw new Error('Solo se acepta un aplazamiento propuesto.');
+  if (b.decision === 'aplazar' && b.fecha) { validarFecha_(String(b.fecha).slice(0, 10)); r.fecha_aplazada = String(b.fecha).slice(0, 10); }
+  if (b.decision === 'aplazar' && !r.fecha_aplazada) throw new Error('Falta la nueva fecha límite.');
   var antes = r.validacion, ts = now_();
   r.validacion = nueva; r.validado_por = who.usuario; r.fecha_validacion = ts; r.comentario_validacion = com;
   if (b.decision === 'aprobar') r.horas_validacion = hrs_(r.fecha_realizado, ts);
-  if (b.decision === 'devolver') { r.estado = 'En curso'; r.fecha_estado = ts; }
+  if (b.decision === 'devolver') { r.estado = 'En curso'; r.fecha_estado = ts; r.fecha_aplazada = ''; }
+  var limAntes = b.decision === 'aplazar' ? cambiarFechaLimite_(r.id, r.fecha_aplazada) : '';
   writeSeg_(f.row, r);
   syncEstadoAlerta_(r);
-  log_(who, nueva, r, antes, nueva, com);
+  log_(who, nueva, r, antes, nueva, com + (b.decision === 'aplazar' ? ' · Fecha límite: ' + limAntes + ' → ' + r.fecha_aplazada : ''));
   if (b.decision === 'aprobar') slack_(':white_check_mark: *' + r.id + ' aprobado* por Rebold (' + who.usuario + '). El ORI se recalcula.' + link_(r.id));
   return { rec: r };
 }
@@ -259,7 +300,7 @@ function editarComentario_(who, b) {
   var com = String(b.comentario || '').trim();
   if (!com) throw new Error('El comentario no puede quedar vacío.');
   var f = findSeg_(b.id), r = f.rec;
-  if (['Devuelto', 'Apoyo en gestión'].indexOf(String(r.validacion)) < 0) throw new Error('Solo se editan comentarios de ajustes devueltos o con apoyo respondido.');
+  if (['Devuelto', 'Apoyo en gestión', 'Aplazamiento aceptado'].indexOf(String(r.validacion)) < 0) throw new Error('Solo se editan comentarios de ajustes devueltos, con apoyo respondido o aplazados.');
   var antes = String(r.comentario_validacion || '');
   if (antes.trim() === com) throw new Error('El texto es igual al actual.');
   r.comentario_validacion = com;
@@ -324,7 +365,8 @@ function alta_(who, x) {
 }
 /** Mantiene la columna Estado de Alertas_QuickWins_Acciones alineada con el seguimiento. */
 function syncEstadoAlerta_(r) {
-  var k = r.validacion === 'Aprobado' ? 'Completado'
+  var k = r.estado === 'Aplazado' && r.validacion === 'Aplazamiento aceptado' ? 'Aplazado'
+    : r.validacion === 'Aprobado' ? 'Completado'
     : r.validacion === 'Cierre ratificado' ? 'Descartado'
       : r.estado === 'Pendiente' ? 'Pendiente' : 'En curso';
   var al = ss_().getSheetByName(SH_ALERTAS), ids = al.getRange(2, COL_ID, al.getLastRow() - 1, 1).getValues();
@@ -404,6 +446,10 @@ function findSeg_(id) {
     return { row: i + 2, rec: o };
   }
   throw new Error('No existe el hallazgo ' + id);
+}
+function asegurarColumnasSeg_() {
+  var sh = ss_().getSheetByName(SH_SEG), c = sh.getRange(1, SEG_COLS.length);
+  if (c.getValue() !== SEG_COLS[SEG_COLS.length - 1]) c.setValue(SEG_COLS[SEG_COLS.length - 1]).setFontWeight('bold');
 }
 function writeSeg_(row, r) {
   ss_().getSheetByName(SH_SEG).getRange(row, 1, 1, SEG_COLS.length).setValues([SEG_COLS.map(function (k) { return r[k]; })]);
@@ -663,6 +709,7 @@ function armarResumen_(d) {
 
   var quien = function (r) { return esD1(r) && !esZelva(r) ? 'D1' : esZelva(r) && !esD1(r) ? 'Zelva' : 'Zelva/D1'; };
   // Bloque de un equipo: vencidos, vencen esta semana, devueltos, apoyos respondidos y comentarios de Rebold.
+  var apl = function (f) { return R.filter(function (r) { return f(r) && r.estado === 'Aplazado' && r.validacion === 'Aplazamiento aceptado'; }).sort(prio); };
   var equipo = function (titulo, sub, f, venc, semana) {
     var dv = devueltos(f), ap = apoyos(f), nt = notas(f);
     return h2(titulo, sub) +
@@ -675,7 +722,9 @@ function armarResumen_(d) {
       h3('Pedidos de apoyo ya respondidos por Rebold', ap.length, C.ok) +
       tabla(ap, function (r) { return 'Respuesta: ' + esc_(corte_(r.comentario_validacion, 180)); }) +
       h3('Comentarios de Rebold sobre ajustes en curso', nt.length, C.ok) +
-      tabla(nt, function (r) { return r.estado + ' · Rebold: ' + esc_(corte_(r.nota_rebold.texto, 200)); });
+      tabla(nt, function (r) { return r.estado + ' · Rebold: ' + esc_(corte_(r.nota_rebold.texto, 200)); }) +
+      h3('Aplazados', apl(f).length, C.dim) +
+      tabla(apl(f), function (r) { return 'Nueva fecha ' + fd(r.fecha_limite) + ' · ' + esc_(corte_(r.comentario_validacion || r.comentario, 180)); });
   };
   var html = '<div style="font-family:Arial,Helvetica,sans-serif;max-width:680px;margin:0 auto;color:' + C.ink + '">' +
     '<div style="background:#000;color:#fff;padding:18px 22px;border-radius:10px 10px 0 0"><div style="font-size:12px;letter-spacing:.12em;color:#E04A70;font-weight:700">D1 · REBOLD AUDIT</div>' +
@@ -693,8 +742,8 @@ function armarResumen_(d) {
     h2('Lo que falta de Rebold', 'Validaciones y respuestas que nos corresponden.') +
     h3('Realizados esperando nuestra validación', rValidar.length) +
     tabla(rValidar, function (r) { return quien(r) + ' reportó ' + fd(r.fecha_estado) + ' · esperando ' + dias(r.fecha_estado, hoy) + ' días · ' + esc_(corte_(r.comentario, 140)); }) +
-    h3('Pedidos de apoyo o cierres sin responder', rApoyo.length) +
-    tabla(rApoyo, function (r) { return r.estado + ' · ' + fd(r.fecha_estado) + ' · ' + quien(r) + ': ' + esc_(corte_(r.comentario, 140)); }) +
+    h3('Pedidos de apoyo, aplazamientos o cierres sin responder', rApoyo.length) +
+    tabla(rApoyo, function (r) { return r.estado + (r.estado === 'Aplazado' && r.fecha_aplazada ? ' al ' + fd(r.fecha_aplazada) : '') + ' · ' + fd(r.fecha_estado) + ' · ' + quien(r) + ': ' + esc_(corte_(r.comentario, 140)); }) +
 
     h2('Hallazgos nuevos', 'Registrados en la última semana.') +
     h3('Nuevos', nuevos.length, C.dim) +

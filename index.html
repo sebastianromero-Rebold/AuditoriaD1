@@ -383,11 +383,11 @@ const BANDS = [
 const RUB_BANDS = ['0–2 · Crítico', '3–4 · Débil', '5–6 · Aceptable', '7–8 · Bueno', '9–10 · Excelente'];
 const ESTADOS = {
   'Pendiente': { c: 'var(--s-pend)' }, 'En curso': { c: 'var(--s-curso)' }, 'Realizado': { c: 'var(--s-ok)' },
-  'Necesita apoyo': { c: 'var(--s-apoyo)' }, 'No se pudo realizar': { c: 'var(--s-no)' }, 'Descartado': { c: '#3A3A40' },
+  'Necesita apoyo': { c: 'var(--s-apoyo)' }, 'No se pudo realizar': { c: 'var(--s-no)' }, 'Aplazado': { c: '#9B7BEA' }, 'Descartado': { c: '#3A3A40' },
 };
 const VALS = {
   'Sin enviar': '', 'Pendiente validación': 'wait', 'Aprobado': 'ok', 'Devuelto': 'bad',
-  'Cierre ratificado': 'info', 'Apoyo en gestión': 'info',
+  'Cierre ratificado': 'info', 'Apoyo en gestión': 'info', 'Aplazamiento aceptado': 'info',
 };
 const HORS = ['Quick win', 'Mediano plazo', 'Largo plazo'];
 const ROLES = { zelva: 'Zelva', rebold: 'Rebold', d1: 'D1', lectura: 'Solo lectura' };
@@ -409,6 +409,7 @@ const nowIso = () => { const d = new Date(); const p = n => String(n).padStart(2
 const toDate = s => s ? new Date(s.length <= 10 ? s + 'T23:59:59' : s) : null;
 const fDate = s => { if (!s) return '–'; const d = toDate(s); return d.toLocaleDateString('es-CO', { day: '2-digit', month: 'short' }); };
 const fDT = s => { if (!s) return '–'; const d = toDate(s); const f = d.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' }); return s.length <= 10 || /T00:00:00$/.test(s) ? f : f + ' · ' + d.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }); };
+const manana = () => { const d = new Date(); d.setDate(d.getDate() + 1); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
 const hoursBetween = (a, b) => (toDate(b) - toDate(a)) / 36e5;
 const fDur = h => h == null || isNaN(h) ? '–' : h < 24 ? fmt1(h) + ' h' : fmt1(h / 24) + ' d';
 const avg = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
@@ -688,29 +689,34 @@ function openRec(id) {
   } else if ((USER.role === 'zelva' || USER.role === 'd1') && !locked && !puedeReportar(USER.role, r.responsable)) {
     act = `<div class="note mt">Este ajuste está a cargo de <b>${esc(r.responsable)}</b>. Lo reporta ${equipoDe(r.responsable)}.</div>`;
   } else if ((USER.role === 'zelva' || USER.role === 'd1') && !locked) {
-    const opts = ['En curso', 'Realizado', 'Necesita apoyo', 'No se pudo realizar'];
+    const opts = ['En curso', 'Realizado', 'Necesita apoyo', 'No se pudo realizar', 'Aplazado'];
     act = `<div class="box"><h3>Reportar avance (${ROLES[USER.role]})</h3>
       <div class="opts" id="stOpts">${opts.map(o => `<button data-v="${o}" class="${r.estado === o ? 'on' : ''}"><i style="width:9px;height:9px;border-radius:50%;background:${ESTADOS[o].c};display:inline-block"></i>${o}</button>`).join('')}</div>
+      <div class="field" id="stFechaBox" hidden>Nueva fecha propuesta (obligatoria)<input type="date" id="stFecha" min="${manana()}"></div>
       <div class="field"><span id="stHint">Comentario</span><textarea id="stCom" placeholder="Qué se hizo, qué falta o por qué no se pudo…"></textarea></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:10px"><span class="dim" style="font-size:11px">Se notifica a Rebold por Slack. No mueve el ORI hasta que Rebold lo apruebe.</span><button class="btn pri" id="stGo">Enviar</button></div></div>`;
   } else if (USER.role === 'rebold' && r.validacion === 'Pendiente validación') {
     const btns = r.estado === 'Realizado' ? `<button class="btn ok" data-d="aprobar">✓ Aprobar ajuste</button><button class="btn" data-d="devolver">Devolver a Zelva</button>`
       : r.estado === 'No se pudo realizar' ? `<button class="btn" data-d="ratificar">Ratificar cierre (sin impacto en ORI)</button><button class="btn" data-d="devolver">Devolver a Zelva</button>`
+        : r.estado === 'Aplazado' ? `<button class="btn ok" data-d="aplazar">Aceptar aplazamiento</button><button class="btn" data-d="devolver">Devolver (no se aplaza)</button>`
         : `<button class="btn" data-d="apoyo">Registrar apoyo</button>`;
     act = `<div class="box" style="border-color:var(--b-func)"><h3>Validación de Rebold</h3>
       <p class="muted" style="font-size:12px;margin:4px 0 0">${r.estado === 'Realizado' ? `Al aprobar, el criterio ${c ? esc(c.nombre) : ''} sube +${fmt1(r.delta)} y el ORI +${fmt1(recDeltaOri(r))}.` : 'Zelva reportó: ' + esc(r.estado) + '.'}</p>
+      ${r.estado === 'Aplazado' ? `<div class="field">Nueva fecha límite (propuesta: ${fDate(r.fecha_aplazada)})<input type="date" id="vaFecha" min="${manana()}" value="${esc(String(r.fecha_aplazada || '').slice(0, 10))}"></div>` : ''}
       <div class="field">Comentario de validación<textarea id="vaCom" placeholder="Evidencia revisada, condiciones o motivo de devolución…"></textarea></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px" id="vaBtns">${btns}</div></div>`;
   }
-  const editable = ['Devuelto', 'Apoyo en gestión'].includes(r.validacion);
+  const editable = ['Devuelto', 'Apoyo en gestión', 'Aplazamiento aceptado'].includes(r.validacion);
   let resp = '';
-  if (editable && r.comentario_validacion) {
+  // En un aplazamiento aceptado sin comentario de Rebold se muestra el motivo que dio Zelva o D1.
+  const motivo = r.comentario_validacion || (r.validacion === 'Aplazamiento aceptado' ? r.comentario : '');
+  if (editable && motivo) {
     const ed = D.log.filter(e => e.id === id && e.accion === 'Edición de comentario');
     resp = `<div class="box" id="respBox" style="border-color:var(--s-curso)">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>${r.validacion === 'Devuelto' ? 'Motivo de la devolución' : 'Respuesta de Rebold'}</h3>${LIVE && USER.role === 'rebold' ? '<button class="btn ghost" id="edBtn" style="padding:4px 10px;font-size:12px">✎ Editar</button>' : ''}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>${r.validacion === 'Devuelto' ? 'Motivo de la devolución' : r.validacion === 'Aplazamiento aceptado' ? `Aplazado hasta el ${fDate(r.fecha_limite)}` : 'Respuesta de Rebold'}</h3>${LIVE && USER.role === 'rebold' ? '<button class="btn ghost" id="edBtn" style="padding:4px 10px;font-size:12px">✎ Editar</button>' : ''}</div>
       <div class="dim" style="font-size:11px">${esc(r.validado_por)} · ${fDT(r.fecha_validacion)}${ed.length ? ` · editado ${fDT(ed[ed.length - 1].ts)}` : ''}</div>
-      <div id="respTxt" style="font-size:13px;margin-top:6px;white-space:pre-wrap">${esc(r.comentario_validacion)}</div>
-      <div id="respEdit" hidden><div class="field"><textarea id="edCom" style="min-height:120px">${esc(r.comentario_validacion)}</textarea></div>
+      <div id="respTxt" style="font-size:13px;margin-top:6px;white-space:pre-wrap">${esc(motivo)}</div>
+      <div id="respEdit" hidden><div class="field"><textarea id="edCom" style="min-height:120px">${esc(motivo)}</textarea></div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px"><span class="dim" style="font-size:11px">El texto anterior queda en el historial.</span><span style="display:flex;gap:8px"><button class="btn ghost" id="edCancel">Cancelar</button><button class="btn pri" id="edSave">Guardar cambios</button></span></div></div>
     </div>`;
   }
@@ -730,6 +736,11 @@ function openRec(id) {
       <p class="muted" style="font-size:12px;margin:4px 0 0">Para orientar un ajuste en curso: qué falta, qué evidencia esperamos y para cuándo. No cambia el estado ni el ORI.</p>
       <div class="field"><textarea id="ctCom" placeholder="Ej.: Vimos la exclusión en 3 de 4 campañas; falta AON_TikTok_CPA. Para aprobar, enviar captura de ubicaciones de esa campaña antes del 13/11."></textarea></div>
       <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="btn pri" id="ctGo">Enviar comentario</button></div></div>`;
+    if (r.validacion !== 'Aplazamiento aceptado') act += `<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>Aplazar ajuste</h3><button class="btn ghost" id="apBtn" style="padding:4px 10px;font-size:12px">⏸ Aplazar</button></div>
+      <div id="apBox" hidden><p class="muted" style="font-size:12px;margin:4px 0 0">Para decisiones estratégicas o técnicas que impiden hacerlo a tiempo. Cambia la fecha límite; la anterior queda en el historial.</p>
+      <div class="field">Nueva fecha límite<input type="date" id="apFecha" min="${manana()}"></div>
+      <div class="field">Motivo del aplazamiento<textarea id="apCom" placeholder="Ej.: D1 congela cambios en el sitio durante la temporada navideña; se retoma en enero."></textarea></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px"><button class="btn ghost" id="apCancel">Cancelar</button><button class="btn pri" id="apGo">Aplazar</button></div></div></div>`;
   }
   if (r.estado === 'Descartado') {
     act += `<div class="note mt">Hallazgo descartado en la hoja de seguimiento. No suma al ORI.</div>`;
@@ -752,6 +763,7 @@ function openRec(id) {
       <dt>Responsable</dt><dd>${esc(r.responsable)}</dd>
       <dt>Detectado</dt><dd>${fDT(r.fecha_alta)}</dd>
       <dt>Fecha límite</dt><dd>${fDate(r.fecha_limite)}</dd>
+      ${r.estado === 'Aplazado' && r.validacion === 'Pendiente validación' && r.fecha_aplazada ? `<dt>Nueva fecha propuesta</dt><dd>${fDate(r.fecha_aplazada)} <span class="dim">(esperando validación de Rebold)</span></dd>` : ''}
       <dt>Último reporte</dt><dd>${r.fecha_estado ? fDT(r.fecha_estado) : '–'}${r.comentario ? `<div class="muted" style="font-size:12px">“${esc(r.comentario)}”</div>` : ''}</dd>
       <dt>Tiempo Zelva</dt><dd>${fDur(tRes)}${tVal != null ? ` · validación ${fDur(tVal)}` : ''}</dd>
     </dl>
@@ -767,14 +779,17 @@ function openRec(id) {
   let st = null;
   document.querySelectorAll('#stOpts button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#stOpts button').forEach(x => x.classList.remove('on')); b.classList.add('on'); st = b.dataset.v;
-    $('#stHint').textContent = st === 'No se pudo realizar' ? '¿Por qué no se pudo? (obligatorio)' : st === 'Necesita apoyo' ? '¿Qué apoyo necesitan? (obligatorio)' : st === 'Realizado' ? 'Qué se hizo y dónde verlo (obligatorio)' : 'Comentario (opcional)';
+    $('#stFechaBox').hidden = st !== 'Aplazado';
+    $('#stHint').textContent = st === 'Aplazado' ? '¿Por qué se aplaza? Motivo estratégico o técnico (obligatorio)' : st === 'No se pudo realizar' ? '¿Por qué no se pudo? (obligatorio)' : st === 'Necesita apoyo' ? '¿Qué apoyo necesitan? (obligatorio)' : st === 'Realizado' ? 'Qué se hizo y dónde verlo (obligatorio)' : 'Comentario (opcional)';
   });
   const stGo = $('#stGo');
   if (stGo) stGo.onclick = async () => {
     const com = $('#stCom').value.trim();
     if (!st) return toast('Elige un estado', '');
     if (st !== 'En curso' && !com) return toast('Falta el comentario', 'Explica qué se hizo o por qué.');
-    await act_('estado', { id, estado: st, comentario: com }, `Estado actualizado: ${st}`);
+    const fecha = st === 'Aplazado' ? $('#stFecha').value : '';
+    if (st === 'Aplazado' && (!fecha || fecha < manana())) return toast('Falta la nueva fecha', 'Indica una fecha posterior a hoy.');
+    await act_('estado', { id, estado: st, comentario: com, fecha }, st === 'Aplazado' ? 'Aplazamiento propuesto · Rebold debe aceptarlo' : `Estado actualizado: ${st}`);
   };
   // Editor en línea: pre = prefijo de los ids (ed = devolución/apoyo, no = comentario de seguimiento)
   const editor = (pre, original, action) => {
@@ -791,7 +806,7 @@ function openRec(id) {
       await act_(action, { id, comentario: com }, 'Comentario actualizado · el anterior quedó en el historial');
     };
   };
-  editor('ed', r.comentario_validacion, 'editarComentario');
+  editor('ed', r.comentario_validacion || (r.validacion === 'Aplazamiento aceptado' ? r.comentario : ''), 'editarComentario');
   if (nota) editor('no', nota.texto, 'editarNota');
   const raBtn = $('#raBtn');
   if (raBtn) {
@@ -804,6 +819,18 @@ function openRec(id) {
       await act_('reabrir', { id, comentario: com }, 'Ajuste reabierto · vuelve a En curso como devuelto');
     };
   }
+  const apBtn = $('#apBtn');
+  if (apBtn) {
+    apBtn.onclick = () => { $('#apBox').hidden = false; apBtn.hidden = true; };
+    $('#apCancel').onclick = () => { $('#apBox').hidden = true; apBtn.hidden = false; };
+    $('#apGo').onclick = async () => {
+      const fecha = $('#apFecha').value, com = $('#apCom').value.trim();
+      if (!fecha || fecha < manana()) return toast('Falta la nueva fecha', 'Indica una fecha posterior a hoy.');
+      if (!com) return toast('Falta el motivo', 'Explica por qué se aplaza.');
+      $('#apGo').disabled = true;
+      await act_('aplazar', { id, fecha, comentario: com }, 'Ajuste aplazado · nueva fecha límite ' + fDate(fecha));
+    };
+  }
   const ctGo = $('#ctGo');
   if (ctGo) ctGo.onclick = async () => {
     const com = $('#ctCom').value.trim();
@@ -813,8 +840,10 @@ function openRec(id) {
   };
   document.querySelectorAll('#vaBtns button').forEach(b => b.onclick = async () => {
     const com = $('#vaCom').value.trim();
-    if (b.dataset.d !== 'aprobar' && !com) return toast('Falta el comentario', 'Explica la decisión para la trazabilidad.');
-    await act_('validar', { id, decision: b.dataset.d, comentario: com }, b.dataset.d === 'aprobar' ? 'Ajuste aprobado · el ORI se recalculó' : 'Validación registrada');
+    if (b.dataset.d !== 'aprobar' && b.dataset.d !== 'aplazar' && !com) return toast('Falta el comentario', 'Explica la decisión para la trazabilidad.');
+    const fecha = b.dataset.d === 'aplazar' ? ($('#vaFecha') || {}).value : '';
+    if (b.dataset.d === 'aplazar' && !fecha) return toast('Falta la nueva fecha límite', '');
+    await act_('validar', { id, decision: b.dataset.d, comentario: com, fecha }, b.dataset.d === 'aprobar' ? 'Ajuste aprobado · el ORI se recalculó' : 'Validación registrada');
   });
 }
 async function act_(action, payload, okMsg) {
