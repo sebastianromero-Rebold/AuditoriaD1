@@ -386,10 +386,13 @@ const ESTADOS = {
   'Necesita apoyo': { c: 'var(--s-apoyo)' }, 'No se pudo realizar': { c: 'var(--s-no)' }, 'Aplazado': { c: '#9B7BEA' }, 'Descartado': { c: '#3A3A40' },
 };
 const VALS = {
-  'Sin enviar': '', 'Pendiente validación': 'wait', 'Aprobado': 'ok', 'Devuelto': 'bad',
+  'Sin enviar': '', 'Pendiente validación': 'wait', 'Aprobado': 'ok', 'Aprobado con observación': 'ok', 'Devuelto': 'bad',
   'Cierre ratificado': 'info', 'Apoyo en gestión': 'info', 'Aplazamiento aceptado': 'info',
 };
 const HORS = ['Quick win', 'Mediano plazo', 'Largo plazo'];
+// Aprobado y Aprobado con observación suman al ORI (igual que aprobado_ en Apps Script).
+const esAprob = v => v === 'Aprobado' || v === 'Aprobado con observación';
+const OBS = 'Aprobado con observación';
 const ROLES = { zelva: 'Zelva', rebold: 'Rebold', d1: 'D1', lectura: 'Solo lectura' };
 // Quién reporta cada ajuste según su responsable (igual que puedeReportar_ en Apps Script).
 const puedeReportar = (role, resp) => role === 'd1' ? /d1/i.test(resp || '') : role === 'zelva' ? (/zelva/i.test(resp || '') || !/d1/i.test(resp || '')) : false;
@@ -427,7 +430,7 @@ function scores(opts = {}) {
   D.criterios.forEach(c => { crit[c.id] = D.base[c.id] == null ? null : +D.base[c.id]; });
   D.recomendaciones.forEach(r => {
     if (crit[r.criterio] == null || r.estado !== 'Realizado') return;
-    const ok = r.validacion === 'Aprobado' && toDate(r.fecha_validacion) > baseDate && (!lim || toDate(r.fecha_validacion) <= lim);
+    const ok = esAprob(r.validacion) && toDate(r.fecha_validacion) > baseDate && (!lim || toDate(r.fecha_validacion) <= lim);
     const pend = includePending && r.validacion === 'Pendiente validación';
     if (ok || pend) crit[r.criterio] = Math.min(10, crit[r.criterio] + (+r.delta || 0));
   });
@@ -489,10 +492,10 @@ function renderOri() {
   const cnt = f => R.filter(f).length;
   const act = R.filter(r => r.estado !== 'Descartado');
   const pendVal = cnt(r => r.validacion === 'Pendiente validación');
-  const aprob = cnt(r => r.validacion === 'Aprobado');
+  const aprob = cnt(r => esAprob(r.validacion));
   const qw = act.filter(r => r.horizonte === 'Quick win');
-  const qwDone = qw.filter(r => r.validacion === 'Aprobado').length;
-  const alertas = act.filter(r => r.tipo === 'Alerta' && r.validacion !== 'Aprobado').length;
+  const qwDone = qw.filter(r => esAprob(r.validacion)).length;
+  const alertas = act.filter(r => r.tipo === 'Alerta' && !esAprob(r.validacion) && r.validacion !== 'Cierre ratificado').length;
   const apoyo = cnt(r => r.estado === 'Necesita apoyo');
   $('#oriStatus').innerHTML = `
     <div class="card kpi"><div class="l">Ajustes aprobados por Rebold</div><div class="v">${aprob}<span class="dim" style="font-size:16px"> / ${act.length}</span></div><div class="meter"><span style="width:${act.length ? aprob / act.length * 100 : 0}%;background:var(--s-ok)"></span></div><div class="s">Quick wins aprobados: ${qwDone} de ${qw.length} · ${R.length - act.length} descartados</div></div>
@@ -519,7 +522,7 @@ function estRoute() {
   const out = [];
   for (let w = 0; w <= weeks; w++) {
     const end = weekDate(w);
-    const sim = { ...D, recomendaciones: D.recomendaciones.map(r => r.estado !== 'Descartado' && r.fecha_limite && toDate(r.fecha_limite) <= end ? { ...r, estado: 'Realizado', validacion: 'Aprobado', fecha_validacion: r.fecha_limite } : r) };
+    const sim = { ...D, recomendaciones: D.recomendaciones.map(r => r.estado !== 'Descartado' && r.validacion !== 'Cierre ratificado' && r.fecha_limite && toDate(r.fecha_limite) <= end ? { ...r, estado: 'Realizado', validacion: 'Aprobado', fecha_validacion: r.fecha_limite } : r) };
     const keep = D; D = sim; const v = scores({ asOf: w === 0 ? D.fecha_base : null }).ori; D = keep;
     out.push(w === 0 ? scores({ asOf: D.fecha_base }).ori : v);
   }
@@ -581,7 +584,7 @@ function renderInd() {
   const rows = crits.map(c => {
     const cur = S.crit[c.id], base = A.crit[c.id], pot = P.crit[c.id];
     const recs = D.recomendaciones.filter(r => r.criterio === c.id);
-    const ap = recs.filter(r => r.validacion === 'Aprobado').length;
+    const ap = recs.filter(r => esAprob(r.validacion)).length;
     const b = bandOf(cur == null ? 0 : cur * 10);
     return `<tr>
       <td><b style="font-weight:500">${esc(c.nombre)}</b><div class="dim" style="font-size:11px">${c.id} · ${esc(c.evalua)}</div>${D.evidencia && D.evidencia[c.id] && D.evidencia[c.id].evidencia ? `<details class="ev"><summary>Evidencia de la auditoría</summary><p>${esc(D.evidencia[c.id].evidencia)}</p><p class="dim">Fuente: ${esc(D.evidencia[c.id].fuente)}</p></details>` : ''}</td>
@@ -636,7 +639,7 @@ function quickFilter(f) {
   go('seg');
 }
 function estadoChip(e) { const s = ESTADOS[e] || ESTADOS.Pendiente; return `<span class="chip"><i style="background:${s.c}"></i>${esc(e)}</span>`; }
-function valChip(v) { return `<span class="chip ${VALS[v] || ''}">${v === 'Aprobado' ? '✓ ' : ''}${esc(v)}</span>`; }
+function valChip(v) { return `<span class="chip ${VALS[v] || ''}">${esAprob(v) ? '✓ ' : ''}${esc(v)}</span>`; }
 function tipoChip(t) { return `<span class="chip ${t === 'Alerta' ? 'bad' : t === 'Quick Win' ? 'qw' : 'info'}">${esc(t || '—')}</span>`; }
 function horChip(h) { return `<span class="chip ${h === 'Quick win' ? 'qw' : ''}">${esc(h)}</span>`; }
 function renderSeg() {
@@ -656,7 +659,7 @@ function renderSeg() {
   const today = new Date();
   $('#recCount').textContent = `${list.length} de ${D.recomendaciones.length} hallazgos`;
   $('#recTable tbody').innerHTML = list.length ? list.map(r => {
-    const late = !['Realizado', 'No se pudo realizar', 'Descartado'].includes(r.estado) && r.fecha_limite && toDate(r.fecha_limite) < today;
+    const late = !['Realizado', 'No se pudo realizar', 'Descartado'].includes(r.estado) && r.validacion !== 'Cierre ratificado' && r.fecha_limite && toDate(r.fecha_limite) < today;
     const c = critById(r.criterio);
     return `<tr class="click" data-id="${r.id}">
       <td data-l="ID"><b style="font-weight:600">${r.id}</b></td>
@@ -681,8 +684,9 @@ function openRec(id) {
   const c = critById(r.criterio);
   const hist = D.log.filter(e => e.id === id).slice().reverse();
   const tRes = r.fecha_realizado ? hoursBetween(r.fecha_alta, r.fecha_realizado) : null;
-  const tVal = r.validacion === 'Aprobado' && r.fecha_realizado ? hoursBetween(r.fecha_realizado, r.fecha_validacion) : null;
-  const locked = r.validacion === 'Aprobado' || r.validacion === 'Cierre ratificado' || r.estado === 'Descartado';
+  const tVal = esAprob(r.validacion) && r.fecha_realizado ? hoursBetween(r.fecha_realizado, r.fecha_validacion) : null;
+  const locked = esAprob(r.validacion) || r.validacion === 'Cierre ratificado' || r.estado === 'Descartado';
+  const enObs = r.validacion === OBS;
   let act = '';
   if (!LIVE) {
     act = `<div class="note mt">Vista de consulta. Para reportar o validar, el cuadro de mando debe estar conectado al backend con un código de acceso.</div>`;
@@ -696,24 +700,26 @@ function openRec(id) {
       <div class="field"><span id="stHint">Comentario</span><textarea id="stCom" placeholder="Qué se hizo, qué falta o por qué no se pudo…"></textarea></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:10px"><span class="dim" style="font-size:11px">Se notifica a Rebold por Slack. No mueve el ORI hasta que Rebold lo apruebe.</span><button class="btn pri" id="stGo">Enviar</button></div></div>`;
   } else if (USER.role === 'rebold' && r.validacion === 'Pendiente validación') {
-    const btns = r.estado === 'Realizado' ? `<button class="btn ok" data-d="aprobar">✓ Aprobar ajuste</button><button class="btn" data-d="devolver">Devolver a Zelva</button>`
+    const yaNoVa = `<button class="btn" data-d="ratificar" title="El ajuste ya no aplica. No suma al ORI.">Cierre ratificado (ya no va)</button>`;
+    const btns = r.estado === 'Realizado' ? `<button class="btn ok" data-d="aprobar">✓ Aprobar ajuste</button><button class="btn ok" data-d="observar" title="Suma al ORI y queda en seguimiento con la observación">✓ Aprobar con observación</button><button class="btn" data-d="devolver">Devolver a Zelva</button>`
       : r.estado === 'No se pudo realizar' ? `<button class="btn" data-d="ratificar">Ratificar cierre (sin impacto en ORI)</button><button class="btn" data-d="devolver">Devolver a Zelva</button>`
-        : r.estado === 'Aplazado' ? `<button class="btn ok" data-d="aplazar">Aceptar aplazamiento</button><button class="btn" data-d="devolver">Devolver (no se aplaza)</button>`
-        : `<button class="btn" data-d="apoyo">Registrar apoyo</button>`;
+        : r.estado === 'Aplazado' ? `<button class="btn ok" data-d="aplazar">Aceptar aplazamiento</button><button class="btn" data-d="devolver">Devolver (no se aplaza)</button>${yaNoVa}`
+        : `<button class="btn" data-d="apoyo">Registrar apoyo</button>${yaNoVa}`;
     act = `<div class="box" style="border-color:var(--b-func)"><h3>Validación de Rebold</h3>
       <p class="muted" style="font-size:12px;margin:4px 0 0">${r.estado === 'Realizado' ? `Al aprobar, el criterio ${c ? esc(c.nombre) : ''} sube +${fmt1(r.delta)} y el ORI +${fmt1(recDeltaOri(r))}.` : 'Zelva reportó: ' + esc(r.estado) + '.'}</p>
       ${r.estado === 'Aplazado' ? `<div class="field">Nueva fecha límite (propuesta: ${fDate(r.fecha_aplazada)})<input type="date" id="vaFecha" min="${manana()}" value="${esc(String(r.fecha_aplazada || '').slice(0, 10))}"></div>` : ''}
-      <div class="field">Comentario de validación<textarea id="vaCom" placeholder="Evidencia revisada, condiciones o motivo de devolución…"></textarea></div>
+      <div class="field">Comentario de validación<textarea id="vaCom" placeholder="Evidencia revisada, condiciones, observación a la que se hará seguimiento o motivo de devolución…"></textarea></div>
+      ${r.estado === 'Realizado' ? '<p class="dim" style="font-size:11px;margin:6px 0 0">“Aprobar con observación” suma al ORI igual que aprobar, pero deja el ajuste en seguimiento con el comentario como observación.</p>' : ''}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px" id="vaBtns">${btns}</div></div>`;
   }
-  const editable = ['Devuelto', 'Apoyo en gestión', 'Aplazamiento aceptado'].includes(r.validacion);
+  const editable = ['Devuelto', 'Apoyo en gestión', 'Aplazamiento aceptado', OBS].includes(r.validacion);
   let resp = '';
   // En un aplazamiento aceptado sin comentario de Rebold se muestra el motivo que dio Zelva o D1.
   const motivo = r.comentario_validacion || (r.validacion === 'Aplazamiento aceptado' ? r.comentario : '');
   if (editable && motivo) {
     const ed = D.log.filter(e => e.id === id && e.accion === 'Edición de comentario');
     resp = `<div class="box" id="respBox" style="border-color:var(--s-curso)">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>${r.validacion === 'Devuelto' ? 'Motivo de la devolución' : r.validacion === 'Aplazamiento aceptado' ? `Aplazado hasta el ${fDate(r.fecha_limite)}` : 'Respuesta de Rebold'}</h3>${LIVE && USER.role === 'rebold' ? '<button class="btn ghost" id="edBtn" style="padding:4px 10px;font-size:12px">✎ Editar</button>' : ''}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>${r.validacion === 'Devuelto' ? 'Motivo de la devolución' : r.validacion === 'Aplazamiento aceptado' ? `Aplazado hasta el ${fDate(r.fecha_limite)}` : enObs ? 'Observación en seguimiento' : 'Respuesta de Rebold'}</h3>${LIVE && USER.role === 'rebold' ? '<button class="btn ghost" id="edBtn" style="padding:4px 10px;font-size:12px">✎ Editar</button>' : ''}</div>
       <div class="dim" style="font-size:11px">${esc(r.validado_por)} · ${fDT(r.fecha_validacion)}${ed.length ? ` · editado ${fDT(ed[ed.length - 1].ts)}` : ''}</div>
       <div id="respTxt" style="font-size:13px;margin-top:6px;white-space:pre-wrap">${esc(motivo)}</div>
       <div id="respEdit" hidden><div class="field"><textarea id="edCom" style="min-height:120px">${esc(motivo)}</textarea></div>
@@ -721,7 +727,8 @@ function openRec(id) {
     </div>`;
   }
   const nota = r.nota_rebold;
-  const cerrado = locked || r.estado === 'Descartado';
+  // Un aprobado con observación sigue abierto para comentarios de seguimiento de Rebold.
+  const cerrado = (locked && !enObs) || r.estado === 'Descartado';
   if (nota && nota.texto && !cerrado) {
     resp += `<div class="box" style="border-color:var(--s-ok)">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>Comentario de Rebold</h3>${LIVE && USER.role === 'rebold' ? '<button class="btn ghost" id="noBtn" style="padding:4px 10px;font-size:12px">✎ Editar</button>' : ''}</div>
@@ -733,10 +740,14 @@ function openRec(id) {
   }
   if (LIVE && USER.role === 'rebold' && !cerrado && r.validacion !== 'Pendiente validación') {
     act += `<div class="box"><h3>${nota ? 'Nuevo comentario para Zelva' : 'Comentar a Zelva'}</h3>
-      <p class="muted" style="font-size:12px;margin:4px 0 0">Para orientar un ajuste en curso: qué falta, qué evidencia esperamos y para cuándo. No cambia el estado ni el ORI.</p>
+      <p class="muted" style="font-size:12px;margin:4px 0 0">${enObs ? 'Seguimiento de la observación: qué se revisó y qué falta. No cambia el estado ni el ORI.' : 'Para orientar un ajuste en curso: qué falta, qué evidencia esperamos y para cuándo. No cambia el estado ni el ORI.'}</p>
       <div class="field"><textarea id="ctCom" placeholder="Ej.: Vimos la exclusión en 3 de 4 campañas; falta AON_TikTok_CPA. Para aprobar, enviar captura de ubicaciones de esa campaña antes del 13/11."></textarea></div>
       <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="btn pri" id="ctGo">Enviar comentario</button></div></div>`;
-    if (r.validacion !== 'Aplazamiento aceptado') act += `<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>Aplazar ajuste</h3><button class="btn ghost" id="apBtn" style="padding:4px 10px;font-size:12px">⏸ Aplazar</button></div>
+    if (!enObs) act += `<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>Cerrar ajuste</h3><button class="btn ghost" id="ceBtn" style="padding:4px 10px;font-size:12px">✕ Ya no va</button></div>
+      <div id="ceBox" hidden><p class="muted" style="font-size:12px;margin:4px 0 0">Para ajustes que ya no aplican (la campaña terminó, cambió la estrategia, lo resolvió otro ajuste). Queda como <b>Cierre ratificado</b>, no suma al ORI y deja de contar como vencido. Se puede reabrir.</p>
+      <div class="field">¿Por qué ya no va? (obligatorio)<textarea id="ceCom" placeholder="Ej.: Remerca terminó el 17/11; el hallazgo se retoma en S94 para la nueva campaña."></textarea></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px"><button class="btn ghost" id="ceCancel">Cancelar</button><button class="btn pri" id="ceGo">Cerrar ajuste</button></div></div></div>`;
+    if (!enObs && r.validacion !== 'Aplazamiento aceptado') act += `<div class="box"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>Aplazar ajuste</h3><button class="btn ghost" id="apBtn" style="padding:4px 10px;font-size:12px">⏸ Aplazar</button></div>
       <div id="apBox" hidden><p class="muted" style="font-size:12px;margin:4px 0 0">Para decisiones estratégicas o técnicas que impiden hacerlo a tiempo. Cambia la fecha límite; la anterior queda en el historial.</p>
       <div class="field">Nueva fecha límite<input type="date" id="apFecha" min="${manana()}"></div>
       <div class="field">Motivo del aplazamiento<textarea id="apCom" placeholder="Ej.: D1 congela cambios en el sitio durante la temporada navideña; se retoma en enero."></textarea></div>
@@ -746,10 +757,12 @@ function openRec(id) {
     act += `<div class="note mt">Hallazgo descartado en la hoja de seguimiento. No suma al ORI.</div>`;
   } else if (locked) {
     const puedeReabrir = LIVE && USER.role === 'rebold';
-    act += `<div class="box" style="border-color:var(--s-ok)"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><b style="color:var(--s-ok)">${r.validacion === 'Aprobado' ? '✓ Aprobado' : 'Cierre ratificado'}</b>${puedeReabrir ? '<button class="btn ghost" id="raBtn" style="padding:4px 10px;font-size:12px">↺ Reabrir</button>' : ''}</div>
-      <div class="dim" style="font-size:11px">por ${esc(r.validado_por)} · ${fDT(r.fecha_validacion)}</div>${r.comentario_validacion ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(r.comentario_validacion)}</div>` : ''}
+    act += `<div class="box" style="border-color:var(--s-ok)"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><b style="color:var(--s-ok)">${esAprob(r.validacion) ? '✓ ' + esc(r.validacion) : 'Cierre ratificado'}</b>${puedeReabrir ? `<span style="display:flex;gap:6px">${enObs ? '<button class="btn ghost" id="obBtn" style="padding:4px 10px;font-size:12px">✓ Levantar observación</button>' : ''}<button class="btn ghost" id="raBtn" style="padding:4px 10px;font-size:12px">↺ Reabrir</button></span>` : ''}</div>
+      <div class="dim" style="font-size:11px">por ${esc(r.validado_por)} · ${fDT(r.fecha_validacion)}${enObs ? ' · suma al ORI y queda en seguimiento' : ''}</div>${r.comentario_validacion && !enObs ? `<div class="muted" style="font-size:12px;margin-top:4px">${esc(r.comentario_validacion)}</div>` : ''}
+      ${puedeReabrir && enObs ? `<div id="obBox" hidden><div class="field">¿Cómo se resolvió? (opcional)<textarea id="obCom" placeholder="Ej.: Verificado el 10/12: la exclusión ya está en los 4 conjuntos."></textarea></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px"><span class="dim" style="font-size:11px">Pasa a Aprobado. La observación queda en el historial.</span><span style="display:flex;gap:8px"><button class="btn ghost" id="obCancel">Cancelar</button><button class="btn pri" id="obGo">Levantar observación</button></span></div></div>` : ''}
       ${puedeReabrir ? `<div id="raBox" hidden><div class="field">¿Por qué se reabre? (obligatorio)<textarea id="raCom" placeholder="Ej.: Pangle volvió a gastar en AON_TikTok_CPA desde el 25/11; excluirlo de nuevo y enviar captura de ubicaciones."></textarea></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px"><span class="dim" style="font-size:11px">Vuelve a "En curso" como devuelto${r.validacion === 'Aprobado' ? ' y deja de sumar al ORI hasta una nueva aprobación' : ''}. Se notifica por Slack.</span><span style="display:flex;gap:8px"><button class="btn ghost" id="raCancel">Cancelar</button><button class="btn pri" id="raGo">Reabrir ajuste</button></span></div></div>` : ''}</div>`;
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px"><span class="dim" style="font-size:11px">Vuelve a "En curso" como devuelto${esAprob(r.validacion) ? ' y deja de sumar al ORI hasta una nueva aprobación' : ''}. Se notifica por Slack.</span><span style="display:flex;gap:8px"><button class="btn ghost" id="raCancel">Cancelar</button><button class="btn pri" id="raGo">Reabrir ajuste</button></span></div></div>` : ''}</div>`;
   }
   $('#drawer').innerHTML = `
     <button class="btn ghost x" onclick="closeRec()" aria-label="Cerrar">✕</button>
@@ -772,7 +785,7 @@ function openRec(id) {
       ? `<li class="v"><span class="t">${fDT(e.ts)} · ${esc(e.usuario)}</span><br><b style="font-weight:500">Comentario de Rebold</b><div class="muted">${esc(e.comentario)}</div></li>`
       : e.accion === 'Edición de comentario' || e.accion === 'Edición de comentario de seguimiento'
       ? `<li><span class="t">${fDT(e.ts)} · ${esc(e.usuario)}</span><br><b style="font-weight:500">${e.accion === 'Edición de comentario' ? 'Edición del comentario de Rebold' : 'Edición del comentario de seguimiento'}</b><div class="muted" style="margin-top:2px"><span class="dim">Antes:</span> <s>${esc(e.antes)}</s></div><div class="muted"><span class="dim">Ahora:</span> ${esc(e.despues)}</div></li>`
-      : `<li class="${e.accion === 'Aprobado' ? 'v' : ''}"><span class="t">${fDT(e.ts)} · ${esc(e.usuario)}</span><br><b style="font-weight:500">${esc(e.accion)}</b>${e.antes || e.despues ? ` · ${esc(e.antes || '—')} → ${esc(e.despues)}` : ''}${e.comentario ? `<div class="muted">${esc(e.comentario)}</div>` : ''}</li>`).join('') || '<li>Sin movimientos</li>'}</ul></div>`;
+      : `<li class="${esAprob(e.accion) ? 'v' : ''}"><span class="t">${fDT(e.ts)} · ${esc(e.usuario)}</span><br><b style="font-weight:500">${esc(e.accion)}</b>${e.antes || e.despues ? ` · ${esc(e.antes || '—')} → ${esc(e.despues)}` : ''}${e.comentario ? `<div class="muted">${esc(e.comentario)}</div>` : ''}</li>`).join('') || '<li>Sin movimientos</li>'}</ul></div>`;
   $('#drawer').classList.add('on'); $('#scrim').classList.add('on'); $('#drawer').setAttribute('aria-hidden', 'false');
   history.replaceState(null, '', '?rec=' + id);
   // eventos
@@ -819,6 +832,26 @@ function openRec(id) {
       await act_('reabrir', { id, comentario: com }, 'Ajuste reabierto · vuelve a En curso como devuelto');
     };
   }
+  const ceBtn = $('#ceBtn');
+  if (ceBtn) {
+    ceBtn.onclick = () => { $('#ceBox').hidden = false; ceBtn.hidden = true; $('#ceCom').focus(); };
+    $('#ceCancel').onclick = () => { $('#ceBox').hidden = true; ceBtn.hidden = false; };
+    $('#ceGo').onclick = async () => {
+      const com = $('#ceCom').value.trim();
+      if (!com) return toast('Falta el motivo', 'Explica por qué el ajuste ya no va.');
+      $('#ceGo').disabled = true;
+      await act_('cerrar', { id, comentario: com }, 'Ajuste cerrado · Cierre ratificado, no suma al ORI');
+    };
+  }
+  const obBtn = $('#obBtn');
+  if (obBtn) {
+    obBtn.onclick = () => { $('#obBox').hidden = false; obBtn.hidden = true; };
+    $('#obCancel').onclick = () => { $('#obBox').hidden = true; obBtn.hidden = false; };
+    $('#obGo').onclick = async () => {
+      $('#obGo').disabled = true;
+      await act_('levantarObs', { id, comentario: $('#obCom').value.trim() }, 'Observación levantada · el ajuste queda Aprobado');
+    };
+  }
   const apBtn = $('#apBtn');
   if (apBtn) {
     apBtn.onclick = () => { $('#apBox').hidden = false; apBtn.hidden = true; };
@@ -840,10 +873,10 @@ function openRec(id) {
   };
   document.querySelectorAll('#vaBtns button').forEach(b => b.onclick = async () => {
     const com = $('#vaCom').value.trim();
-    if (b.dataset.d !== 'aprobar' && b.dataset.d !== 'aplazar' && !com) return toast('Falta el comentario', 'Explica la decisión para la trazabilidad.');
+    if (b.dataset.d !== 'aprobar' && b.dataset.d !== 'aplazar' && !com) return toast(b.dataset.d === 'observar' ? 'Falta la observación' : 'Falta el comentario', b.dataset.d === 'observar' ? 'Escribe qué queda en seguimiento.' : 'Explica la decisión para la trazabilidad.');
     const fecha = b.dataset.d === 'aplazar' ? ($('#vaFecha') || {}).value : '';
     if (b.dataset.d === 'aplazar' && !fecha) return toast('Falta la nueva fecha límite', '');
-    await act_('validar', { id, decision: b.dataset.d, comentario: com, fecha }, b.dataset.d === 'aprobar' ? 'Ajuste aprobado · el ORI se recalculó' : 'Validación registrada');
+    await act_('validar', { id, decision: b.dataset.d, comentario: com, fecha }, b.dataset.d === 'aprobar' ? 'Ajuste aprobado · el ORI se recalculó' : b.dataset.d === 'observar' ? 'Aprobado con observación · suma al ORI y queda en seguimiento' : 'Validación registrada');
   });
 }
 async function act_(action, payload, okMsg) {
@@ -896,11 +929,11 @@ function efiRows(groupKey, groups) {
   return groups.map(g => {
     const rs = D.recomendaciones.filter(r => r[groupKey] === g);
     const done = rs.filter(r => r.fecha_realizado);
-    const ap = rs.filter(r => r.validacion === 'Aprobado');
+    const ap = rs.filter(r => esAprob(r.validacion));
     const tRes = avg(done.map(r => hoursBetween(r.fecha_alta, r.fecha_realizado)));
     const tVal = avg(ap.filter(r => r.fecha_realizado).map(r => hoursBetween(r.fecha_realizado, r.fecha_validacion)));
     const onTime = done.length ? done.filter(r => toDate(r.fecha_realizado) <= toDate(r.fecha_limite)).length / done.length : null;
-    const late = rs.filter(r => !r.fecha_realizado && !['No se pudo realizar', 'Descartado'].includes(r.estado) && r.fecha_limite && toDate(r.fecha_limite) < today).length;
+    const late = rs.filter(r => !r.fecha_realizado && !['No se pudo realizar', 'Descartado'].includes(r.estado) && r.validacion !== 'Cierre ratificado' && r.fecha_limite && toDate(r.fecha_limite) < today).length;
     return { g, n: rs.length, done: done.length, ap: ap.length, tRes, tVal, onTime, late };
   });
 }
@@ -915,7 +948,7 @@ function efiTable(rows, label) {
 function renderEfi() {
   const R = D.recomendaciones, today = new Date();
   const done = R.filter(r => r.fecha_realizado);
-  const ap = R.filter(r => r.validacion === 'Aprobado' && r.fecha_realizado);
+  const ap = R.filter(r => esAprob(r.validacion) && r.fecha_realizado);
   const tRes = avg(done.map(r => hoursBetween(r.fecha_alta, r.fecha_realizado)));
   const tVal = avg(ap.map(r => hoursBetween(r.fecha_realizado, r.fecha_validacion)));
   const tCyc = avg(ap.map(r => hoursBetween(r.fecha_alta, r.fecha_validacion)));
@@ -928,7 +961,7 @@ function renderEfi() {
   $('#efiInd').innerHTML = efiTable(efiRows('indicador', D.indicadores.map(i => i.id)), 'Indicador');
   $('#efiHor').innerHTML = efiTable(efiRows('horizonte', HORS), 'Horizonte');
   $('#efiResp').innerHTML = efiTable(efiRows('responsable', [...new Set(R.map(r => r.responsable).filter(Boolean))].sort()), 'Responsable');
-  const risk = R.filter(r => !r.fecha_realizado && !['No se pudo realizar', 'Descartado'].includes(r.estado) && r.fecha_limite && (toDate(r.fecha_limite) - today) / 864e5 < 3)
+  const risk = R.filter(r => !r.fecha_realizado && !['No se pudo realizar', 'Descartado'].includes(r.estado) && r.validacion !== 'Cierre ratificado' && r.fecha_limite && (toDate(r.fecha_limite) - today) / 864e5 < 3)
     .sort((a, b) => a.fecha_limite.localeCompare(b.fecha_limite));
   $('#efiLate').innerHTML = risk.length ? `<table class="tbl mt"><thead><tr><th>ID</th><th>Hallazgo</th><th>Límite</th><th>Estado</th><th class="num">Días</th></tr></thead><tbody>${risk.map(r => {
     const d = Math.ceil((toDate(r.fecha_limite) - today) / 864e5);
@@ -954,7 +987,7 @@ function csv(rows, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + s], { type: 'text/csv' })); a.download = name; a.click();
 }
 $('#btnExportLog').onclick = () => csv(D.log, 'D1_bitacora.csv');
-$('#btnExportEfi').onclick = () => csv(D.recomendaciones.map(r => ({ ...r, horas_resolucion: r.fecha_realizado ? Math.round(hoursBetween(r.fecha_alta, r.fecha_realizado) * 10) / 10 : '', horas_validacion: r.validacion === 'Aprobado' && r.fecha_realizado ? Math.round(hoursBetween(r.fecha_realizado, r.fecha_validacion) * 10) / 10 : '' })), 'D1_eficiencia.csv');
+$('#btnExportEfi').onclick = () => csv(D.recomendaciones.map(r => ({ ...r, horas_resolucion: r.fecha_realizado ? Math.round(hoursBetween(r.fecha_alta, r.fecha_realizado) * 10) / 10 : '', horas_validacion: esAprob(r.validacion) && r.fecha_realizado ? Math.round(hoursBetween(r.fecha_realizado, r.fecha_validacion) * 10) / 10 : '' })), 'D1_eficiencia.csv');
 
 /* ===================== Render: Rúbrica ===================== */
 function renderRub() {
